@@ -4,6 +4,7 @@ import {
   categoryLabel,
   deleteAudioRecording,
   formatAudioSize,
+  getAllAudioRecordings,
   getAudioByCategory,
   isValidAudioCategory,
   pickRecorderMime,
@@ -57,23 +58,23 @@ function recordingRowHtml(item) {
 }
 
 function listHtml(items, category) {
-  if (!category) {
-    return `
-      <div class="audio-empty">
-        <div class="audio-empty-mark" aria-hidden="true">
-          <svg viewBox="0 0 24 24">
-            <path d="M9 18V5l12-2v13" />
-            <circle cx="6" cy="18" r="3" />
-            <circle cx="18" cy="16" r="3" />
-          </svg>
-        </div>
-        <strong>Choose a voice part</strong>
-        <p>Select Soprano, Alto, Tenor, Bass, or Mixed before recording or listening.</p>
-      </div>
-    `
-  }
-
   if (!items.length) {
+    if (!category) {
+      return `
+        <div class="audio-empty">
+          <div class="audio-empty-mark" aria-hidden="true">
+            <svg viewBox="0 0 24 24">
+              <path d="M9 18V5l12-2v13" />
+              <circle cx="6" cy="18" r="3" />
+              <circle cx="18" cy="16" r="3" />
+            </svg>
+          </div>
+          <strong>No recordings yet</strong>
+          <p>Select Soprano, Alto, Tenor, Bass, or Mixed, then Record or Upload.</p>
+        </div>
+      `
+    }
+
     return `
       <div class="audio-empty audio-empty-compact">
         <strong>No ${escapeHtml(categoryLabel(category))} recordings yet</strong>
@@ -89,11 +90,6 @@ function pageHtml({ category = '', items = [], notice = '' } = {}) {
   const canRecord = isValidAudioCategory(category)
   return `
     <section class="page audio-page" data-audio-category="${escapeHtml(category)}">
-      <div class="page-head page-head-compact">
-        <h1>Audio</h1>
-        <p>Recordings by voice part</p>
-      </div>
-
       ${categoryTabsHtml(category)}
 
       <div class="audio-toolbar">
@@ -101,7 +97,7 @@ function pageHtml({ category = '', items = [], notice = '' } = {}) {
           ${
             canRecord
               ? `Selected · <strong>${escapeHtml(categoryLabel(category))}</strong>`
-              : 'Select a category to continue'
+              : 'All recordings'
           }
         </p>
         <div class="audio-toolbar-actions">
@@ -158,18 +154,14 @@ function pageHtml({ category = '', items = [], notice = '' } = {}) {
   `
 }
 
-async function loadCategoryItems(category) {
-  if (!isValidAudioCategory(category)) return []
-  try {
-    await pullAudioRecordings()
-  } catch (error) {
-    console.warn('Audio pull failed:', error)
-  }
-  return getAudioByCategory(category)
-}
-
 export async function renderAudio() {
-  return pageHtml({ category: '', items: [] })
+  let items = []
+  try {
+    items = await getAllAudioRecordings()
+  } catch (error) {
+    console.warn('Audio list failed:', error)
+  }
+  return pageHtml({ category: '', items })
 }
 
 export function bindAudio(root = document.getElementById('page-content')) {
@@ -401,7 +393,7 @@ export function bindAudio(root = document.getElementById('page-content')) {
     if (copy) {
       copy.innerHTML = isValidAudioCategory(selectedCategory)
         ? `Selected · <strong>${escapeHtml(categoryLabel(selectedCategory))}</strong>`
-        : 'Select a category to continue'
+        : 'All recordings'
     }
 
     const host = panel()
@@ -420,8 +412,13 @@ export function bindAudio(root = document.getElementById('page-content')) {
     }
   }
 
-  // Initial pull for empty state readiness
-  pullAudioRecordings().catch(() => {})
+  // Refresh after sync so recordings appear without tapping a voice part
+  pullAudioRecordings()
+    .then(() => {
+      if (root.querySelector('.audio-row-player:not([hidden])')) return
+      return remountList()
+    })
+    .catch(() => {})
 
   root.querySelector('.audio-cats')?.addEventListener('click', async (event) => {
     const btn = event.target.closest('[data-action="select-cat"]')

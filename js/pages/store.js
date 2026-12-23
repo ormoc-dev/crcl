@@ -43,6 +43,25 @@ function escapeHtml(value) {
     .replaceAll('"', '&quot;')
 }
 
+function normalizeSongTitle(title) {
+  return String(title || '')
+    .trim()
+    .replace(/\s+/g, ' ')
+    .toLowerCase()
+}
+
+async function findDuplicateLyric(title, currentId = '') {
+  const needle = normalizeSongTitle(title)
+  if (!needle) return null
+  const lyrics = await getAllLyrics()
+  return (
+    lyrics.find(
+      (lyric) =>
+        lyric.id !== currentId && normalizeSongTitle(lyric.title) === needle,
+    ) || null
+  )
+}
+
 function syncHint() {
   if (!hasSupabaseConfig()) return 'Local only'
   if (!navigator.onLine) return 'Offline · will sync later'
@@ -966,8 +985,23 @@ export function bindStore(root) {
         }
       } else {
         const title = String(data.get('title') || '').trim()
+        const currentId = String(data.get('id') || '').trim()
+        const duplicate = await findDuplicateLyric(title, currentId)
+        if (duplicate) {
+          const ok = await confirmModal({
+            title: 'Song title already exists',
+            message: currentId
+              ? `"${duplicate.title}" is already in the choir lyrics list. Save this song with the same title anyway?`
+              : `"${duplicate.title}" is already in the choir lyrics list. Add another song with this title anyway?`,
+            confirmText: currentId ? 'Save anyway' : 'Add anyway',
+            cancelText: 'Cancel',
+            danger: false,
+          })
+          if (!ok) return
+        }
+
         const saved = await saveLyric({
-          id: String(data.get('id') || '') || undefined,
+          id: currentId || undefined,
           title,
           artist: String(data.get('artist') || '').trim(),
           key: String(data.get('key') || '').trim(),

@@ -120,6 +120,51 @@ function clampZoom(value) {
   return Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, Math.round(value * 100) / 100))
 }
 
+function capturePdfScroll(scroller) {
+  const maxTop = Math.max(0, scroller.scrollHeight - scroller.clientHeight)
+  const maxLeft = Math.max(0, scroller.scrollWidth - scroller.clientWidth)
+  const viewH = scroller.clientHeight || 1
+  const viewW = scroller.clientWidth || 1
+  return {
+    yRatio: (scroller.scrollTop + viewH / 2) / Math.max(1, scroller.scrollHeight),
+    xRatio: (scroller.scrollLeft + viewW / 2) / Math.max(1, scroller.scrollWidth),
+    atBottom: maxTop > 0 && scroller.scrollTop >= maxTop - 3,
+    atTop: scroller.scrollTop <= 3,
+    atRight: maxLeft > 0 && scroller.scrollLeft >= maxLeft - 3,
+    atLeft: scroller.scrollLeft <= 3,
+  }
+}
+
+function restorePdfScroll(scroller, anchor) {
+  if (!anchor) return
+  const maxTop = Math.max(0, scroller.scrollHeight - scroller.clientHeight)
+  const maxLeft = Math.max(0, scroller.scrollWidth - scroller.clientWidth)
+  const viewH = scroller.clientHeight || 1
+  const viewW = scroller.clientWidth || 1
+
+  if (anchor.atBottom) {
+    scroller.scrollTop = maxTop
+  } else if (anchor.atTop) {
+    scroller.scrollTop = 0
+  } else {
+    scroller.scrollTop = Math.min(
+      maxTop,
+      Math.max(0, anchor.yRatio * scroller.scrollHeight - viewH / 2),
+    )
+  }
+
+  if (anchor.atRight) {
+    scroller.scrollLeft = maxLeft
+  } else if (anchor.atLeft) {
+    scroller.scrollLeft = 0
+  } else {
+    scroller.scrollLeft = Math.min(
+      maxLeft,
+      Math.max(0, anchor.xRatio * scroller.scrollWidth - viewW / 2),
+    )
+  }
+}
+
 /** Sharp PDF render with DPR + zoom / pinch. */
 async function openPdfViewer(body, blob) {
   const pdfjsLib = await loadPdfJs()
@@ -135,9 +180,7 @@ async function openPdfViewer(body, blob) {
   let pendingZoom = null
   let generation = 0
 
-  const paint = async () => {
-    const gen = ++generation
-    painting = true
+  const renderPages = async (target, gen) => {
     const cssWidth = Math.max(
       260,
       Math.floor(scroller.clientWidth || body.clientWidth || window.innerWidth) - 10,
@@ -145,11 +188,8 @@ async function openPdfViewer(body, blob) {
     // Cap DPR a bit for memory, but keep retina sharp
     const dpr = Math.min(2.5, window.devicePixelRatio || 1)
 
-    scroller.replaceChildren()
-    setZoomUi(zoom)
-
     for (let pageNum = 1; pageNum <= pdf.numPages; pageNum += 1) {
-      if (gen !== generation) return
+      if (gen !== generation) return false
       const page = await pdf.getPage(pageNum)
       const unscaled = page.getViewport({ scale: 1 })
       const fitScale = cssWidth / unscaled.width
@@ -166,7 +206,7 @@ async function openPdfViewer(body, blob) {
       canvas.style.height = `${cssH}px`
 
       const context = canvas.getContext('2d', { alpha: false })
-      scroller.appendChild(canvas)
+      target.appendChild(canvas)
 
       const renderTask = page.render({
         canvasContext: context,
@@ -176,12 +216,35 @@ async function openPdfViewer(body, blob) {
       await renderTask.promise
     }
 
+    return gen === generation
+  }
+
+  const paint = async ({ keepScroll = false } = {}) => {
+    const gen = ++generation
+    painting = true
+    const anchor = keepScroll ? capturePdfScroll(scroller) : null
+    setZoomUi(zoom)
+
+    // Keep the current pages on screen while zoom re-renders, then swap.
+    // Clearing first collapses the scroller and jumps the view to the top.
+    if (keepScroll && scroller.childElementCount) {
+      const fragment = document.createDocumentFragment()
+      const ok = await renderPages(fragment, gen)
+      if (!ok || gen !== generation) return
+      scroller.replaceChildren(fragment)
+      restorePdfScroll(scroller, anchor)
+    } else {
+      scroller.replaceChildren()
+      const ok = await renderPages(scroller, gen)
+      if (!ok || gen !== generation) return
+    }
+
     painting = false
     if (pendingZoom != null && pendingZoom !== zoom) {
       const next = pendingZoom
       pendingZoom = null
       zoom = next
-      await paint()
+      await paint({ keepScroll: true })
     }
   }
 
@@ -197,7 +260,7 @@ async function openPdfViewer(body, blob) {
       return
     }
     zoom = value
-    await paint()
+    await paint({ keepScroll: true })
   }
 
   // Pinch-to-zoom (live label, re-render when fingers lift)
